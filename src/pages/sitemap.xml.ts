@@ -1,81 +1,93 @@
-import type { APIRoute } from 'astro';
-import { getAllCategories, getAllQuotes, getLatestArticles } from '../utils/repository';
+﻿import type { APIRoute } from 'astro';
 
-interface SitemapEntry {
-  enPath: string;
-  idPath: string;
-  lastmod?: string;
-}
+const SITE_URL = 'https://quoteflow-38x.pages.dev';
 
-function escapeXml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
+export const GET: APIRoute = async () => {
+  // Kumpulkan semua file halaman dari src/pages secara dinamis saat build
+  const pageModules = import.meta.glob('/src/pages/**/*.astro');
+  const staticPaths = new Set<string>();
 
-export const GET: APIRoute = ({ site }) => {
-  const origin = (site?.origin ?? 'https://quoteflow.pages.dev').replace(/\/$/, '');
+  for (const filePath of Object.keys(pageModules)) {
+    // Abaikan rute dinamis [slug] / [category] mentah; akan ditangani di bawah jika ada data module
+    if (filePath.includes('[')) continue;
 
-  const staticPairs: SitemapEntry[] = [
-    { enPath: '/', idPath: '/id/' },
-    { enPath: '/generator/', idPath: '/id/generator/' },
-    { enPath: '/library/', idPath: '/id/library/' },
-    { enPath: '/designer/', idPath: '/id/designer/' },
-    { enPath: '/favorites/', idPath: '/id/favorites/' },
-    { enPath: '/blog/', idPath: '/id/blog/' },
-    { enPath: '/about/', idPath: '/id/about/' },
-    { enPath: '/contact/', idPath: '/id/contact/' },
-    { enPath: '/privacy-policy/', idPath: '/id/privacy-policy/' },
-    { enPath: '/terms/', idPath: '/id/terms/' },
-  ];
+    let route = filePath
+      .replace('/src/pages', '')
+      .replace(/\.astro$/, '');
 
-  const categoryPairs: SitemapEntry[] = getAllCategories().map((cat) => ({
-    enPath: `/quotes/${cat.slug.en}/`,
-    idPath: `/id/quotes/${cat.slug.id}/`,
-  }));
+    if (route === '/index') {
+      route = '/';
+    } else if (route.endsWith('/index')) {
+      route = route.replace(/\/index$/, '/');
+    } else {
+      route = `${route}/`;
+    }
 
-  const quotePairs: SitemapEntry[] = getAllQuotes().map((q) => ({
-    enPath: `/quote/${q.slug.en}/`,
-    idPath: `/id/quote/${q.slug.id}/`,
-    lastmod: q.createdAt,
-  }));
+    staticPaths.add(route);
+  }
 
-  const articlePairs: SitemapEntry[] = getLatestArticles(50).map((art) => ({
-    enPath: `/blog/${art.slug.en}/`,
-    idPath: `/id/blog/${art.slug.id}/`,
-    lastmod: art.publishedAt,
-  }));
+  // Ambil daftar slug dari data proyek jika tersedia
+  const dataModules = import.meta.glob('/src/data/**/*.{ts,js,json}', { eager: true });
+  for (const mod of Object.values(dataModules) as Record<string, any>[]) {
+    for (const exportedValue of Object.values(mod)) {
+      if (!Array.isArray(exportedValue)) continue;
 
-  const allEntries = [...staticPairs, ...categoryPairs, ...quotePairs, ...articlePairs];
+      for (const item of exportedValue) {
+        if (!item || typeof item !== 'object') continue;
 
-  const urlNodes: string[] = [];
+        // Pola slug string tunggal (misal blog atau quote)
+        if (typeof item.slug === 'string') {
+          if (item.quote || item.text) {
+            staticPaths.add(`/quote/${item.slug}/`);
+          } else if (item.title && (item.content || item.body || item.excerpt)) {
+            staticPaths.add(`/blog/${item.slug}/`);
+          }
+        }
 
-  for (const entry of allEntries) {
-    const enLoc = `${origin}${entry.enPath}`;
-    const idLoc = `${origin}${entry.idPath}`;
-    const lastmodTag = entry.lastmod ? `\n    <lastmod>${escapeXml(entry.lastmod)}</lastmod>` : '';
-
-    for (const loc of [enLoc, idLoc]) {
-      urlNodes.push(`  <url>
-    <loc>${escapeXml(loc)}</loc>${lastmodTag}
-    <xhtml:link rel="alternate" hreflang="en" href="${escapeXml(enLoc)}" />
-    <xhtml:link rel="alternate" hreflang="id" href="${escapeXml(idLoc)}" />
-    <xhtml:link rel="alternate" hreflang="x-default" href="${escapeXml(enLoc)}" />
-  </url>`);
+        // Pola slug dwibahasa { en: '...', id: '...' }
+        if (item.slug && typeof item.slug === 'object') {
+          if (typeof item.slug.en === 'string') {
+            if (item.quote || item.text) {
+              staticPaths.add(`/quote/${item.slug.en}/`);
+            } else if (item.title) {
+              staticPaths.add(`/blog/${item.slug.en}/`);
+            } else if (item.name) {
+              staticPaths.add(`/quotes/${item.slug.en}/`);
+            }
+          }
+          if (typeof item.slug.id === 'string') {
+            if (item.quote || item.text) {
+              staticPaths.add(`/id/quote/${item.slug.id}/`);
+            } else if (item.title) {
+              staticPaths.add(`/id/blog/${item.slug.id}/`);
+            } else if (item.name) {
+              staticPaths.add(`/id/quotes/${item.slug.id}/`);
+            }
+          }
+        }
+      }
     }
   }
 
+  const sortedUrls = Array.from(staticPaths).sort();
+  const lastmod = new Date().toISOString().split('T')[0];
+
+  const xmlItems = sortedUrls
+    .map(
+      (path) => `  <url>
+    <loc>${SITE_URL}${path}</loc>
+    <lastmod>${lastmod}</lastmod>
+  </url>`
+    )
+    .join('\n');
+
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
-        xmlns:xhtml="http://www.w3.org/1999/xhtml">
-${urlNodes.join('\n')}
-</urlset>`;
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${xmlItems}
+</urlset>
+`;
 
   return new Response(xml, {
-    status: 200,
     headers: {
       'Content-Type': 'application/xml; charset=utf-8',
     },
